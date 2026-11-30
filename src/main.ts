@@ -10,6 +10,7 @@ import { rateLimitWait } from './ratelimit';
 import { circuitStatus, circuitReset } from './circuit';
 import { cacheCount, cacheClear, cacheCleanup } from './cache';
 import { createSemaphore } from './semaphore';
+import { sourceLabel } from './scrape-diagnostics';
 
 const router = createRouter();
 registerBrowseRoutes(router);
@@ -198,15 +199,19 @@ router.put('/config', async (req) => {
     if (typeof merged.auto_scan_interval === 'number') {
       merged.auto_scan_interval = Math.max(5, Math.min(1440, Math.round(merged.auto_scan_interval)));
     }
-    // 评分参数范围校验
+    // 评分参数范围校验：#475 允许更低阈值与单边权重（只靠标题匹配的曲库）
     if (typeof merged.score_threshold === 'number') {
-      merged.score_threshold = Math.max(0.5, Math.min(0.9, merged.score_threshold));
+      merged.score_threshold = Math.max(0.1, Math.min(0.95, merged.score_threshold));
     }
     if (typeof merged.title_weight === 'number') {
-      merged.title_weight = Math.max(0.2, Math.min(0.8, merged.title_weight));
+      merged.title_weight = Math.max(0, Math.min(1, merged.title_weight));
     }
     if (typeof merged.artist_weight === 'number') {
-      merged.artist_weight = Math.max(0.2, Math.min(0.8, merged.artist_weight));
+      merged.artist_weight = Math.max(0, Math.min(1, merged.artist_weight));
+    }
+    if (merged.title_weight === 0 && merged.artist_weight === 0) {
+      merged.title_weight = 0.6;
+      merged.artist_weight = 0.4;
     }
 
     if (merged.netease_api_url && isBadHost(merged.netease_api_url)) {
@@ -1003,65 +1008,40 @@ router.get('/covers/:id', async (_req, params) => {
 
 // ============================================================
 // 预览刮削（返回真实搜索结果供 Diff 面板使用）
+// 与真实刮削共用 doScrape 的候选提取、源权重评分与身份校验，
+// 避免「预览排序」与「实际写入结果」不一致；源名用英文 key + 中文标签，
+// genre/year/track 也一并返回给 Diff 面板
 // ============================================================
 router.get('/scrape/preview/:id', async (_req, params) => {
   const songId = parseInt(params?.id || '0', 10);
   if (!songId) return jsonResponse({ error: '无效的歌曲 ID', results: [] }, 400);
 
   try {
-    const song = await songloft.songs.getById(songId);
-    if (!song) return jsonResponse({ error: '歌曲不存在', results: [] }, 404);
-
     const cfg = await loadConfig();
-    // 与 doScrape 一致：走 extractCandidates 清洗垃圾标签（如 "Track 01"）+ 繁简转换
-    const filePath = (song as any).file_path || (song as any).filePath || '';
-    const cand0 = extractCandidates(filePath, { artist: song.artist, title: song.title })[0];
-    cand0.artist = toSimplified(cand0.artist);
-    cand0.title = toSimplified(cand0.title);
-    const keyword = `${cand0.artist} ${cand0.title}`.trim();
-    if (!keyword) return jsonResponse({ results: [] });
+    const preview = await doScrape(songId, cfg, { skipCache: true, includeCandidates: true, allowLowScore: true });
+    const candidates = (preview?.candidates?.length ? preview.candidates : preview ? [preview] : [])
+      .map(c => ({
+        artist: c.artist || '',
+        title: c.title || '',
+        album: c.album || '',
+        genre: c.genre || '',
+        year: c.year || '',
+        track: c.track || '',
+        cover_url: c.cover_url,
+        lyrics: c.lyrics,
+        source: c.source,
+        source_label: sourceLabel(c.source),
+        score: c.score,
+        score_kind: c.score_kind || 'text',
+        fingerprint_conflict: c.fingerprint_conflict === true,
+      }))
+      .sort((a, b) => b.score - a.score);
 
-    const candidate = { artist: cand0.artist, title: cand0.title, duration: song.duration };
-    const tasks: Promise<{ results: SearchResult[]; source: string }>[] = [];
-
-    if (cfg.enable_netease && cfg.netease_api_url) {
-      tasks.push(rateLimitWait('netease').then(() => searchNetease(keyword, cfg.netease_api_url)).then(r => ({ results: r, source: '网易云' })));
-    }
-    if (cfg.enable_qqmusic && cfg.qqmusic_api_url) {
-      tasks.push(rateLimitWait('qqmusic').then(() => searchQQMusic(keyword, cfg.qqmusic_api_url)).then(r => ({ results: r, source: 'QQ音乐' })));
-    }
-    if (cfg.enable_kugou && cfg.kugou_api_url) {
-      tasks.push(rateLimitWait('kugou').then(() => searchKuGou(keyword, cfg.kugou_api_url)).then(r => ({ results: r, source: '酷狗' })));
-    }
-    if (cfg.enable_migu) {
-      tasks.push(rateLimitWait('migu').then(() => searchMiGu(keyword)).then(r => ({ results: r, source: '咪咕' })));
-    }
-    if (cfg.enable_kuwo) {
-      tasks.push(rateLimitWait('kuwo').then(() => searchKuWo(keyword)).then(r => ({ results: r, source: '酷我' })));
-    }
-
-    const settled = await Promise.allSettled(tasks);
-    const allResults: { artist: string; title: string; album: string; cover_url?: string; lyrics?: string; source: string; score: number }[] = [];
-
-    for (const s of settled) {
-      if (s.status === 'fulfilled') {
-        for (const r of s.value.results) {
-          const sc = scoreMatch(candidate, { artist: r.artist, title: r.title, source: s.value.source, duration: r.duration });
-          allResults.push({
-            artist: r.artist || '',
-            title: r.title || '',
-            album: r.album || '',
-            cover_url: r.cover_url,
-            lyrics: r.lyrics,
-            source: s.value.source,
-            score: sc,
-          });
-        }
-      }
-    }
-
-    allResults.sort((a, b) => b.score - a.score);
-    return jsonResponse({ results: allResults.slice(0, 10) });
+    return jsonResponse({
+      results: candidates.slice(0, 20),
+      source_diagnostics: preview?.source_diagnostics || {},
+      fingerprint_conflict: preview?.fingerprint_conflict === true,
+    });
   } catch (e: any) {
     return jsonResponse({ error: e.message || String(e), results: [] }, 500);
   }

@@ -148,9 +148,15 @@ let W_ARTIST = 0.4;
 
 /** 设置评分权重（内部归一化，保证和为 1） */
 export function setScoreWeights(titleWeight: number, artistWeight: number): void {
-  const t = typeof titleWeight === 'number' && titleWeight > 0 ? titleWeight : 0.6;
-  const a = typeof artistWeight === 'number' && artistWeight > 0 ? artistWeight : 0.4;
+  // 允许单边为 0（如艺术家标签完全不可信的曲库只按标题比较），仅在两者都无效时回退默认值
+  const t = typeof titleWeight === 'number' && titleWeight >= 0 ? titleWeight : 0.6;
+  const a = typeof artistWeight === 'number' && artistWeight >= 0 ? artistWeight : 0.4;
   const sum = t + a;
+  if (sum <= 0) {
+    W_TITLE = 0.6;
+    W_ARTIST = 0.4;
+    return;
+  }
   W_TITLE = t / sum;
   W_ARTIST = a / sum;
 }

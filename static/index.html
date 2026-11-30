@@ -265,6 +265,9 @@ body{background:var(--bg);color:var(--tx);font-size:14px;line-height:1.65;overfl
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--bg);color:var(--accent);padding:7px 18px;border-radius:16px;font-size:12px;z-index:999;display:none;box-shadow:var(--md-shadow-2);transition:opacity .25s;border:1px solid rgba(212,165,116,.2)}
 .song-card{transition:all .15s}
 @media(prefers-reduced-motion){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+/* 高分辨率屏（#23）：宽屏 + 高 DPR 时整页偏小，按宽度分档放大；普通屏与移动端不受影响 */
+@media(min-width:1500px) and (min-resolution:1.25dppx){html{zoom:1.15}}
+@media(min-width:2200px) and (min-resolution:1.25dppx){html{zoom:1.3}}
 
 @media(max-width:768px){
   body{overflow-y:auto;overflow-x:hidden}
@@ -695,7 +698,20 @@ async function incScan(){if(S.busy)return;stopBatch(true);S.busy=true;var bs=E("
 async function batch(force,idList){if(S.busy)return;stopBatch(true);var is=idList||ids();if(!is.length){toast("请先选择歌曲");return}S.busy=true;var bs=E("btnStop");if(bs)bs.disabled=false;var bf=E("btnForce");if(bf)bf.disabled=true;setP(true,0);var t=is.length;try{var r=await af("./scrape/batch",{method:"POST",body:JSON.stringify({ids:is,force:!!force})}),d=await r.json();if(d.error){log("批量错误:"+d.error,"e");stopBatch();return}var taskId=d.taskId;log("批量开始: "+t+" 首, taskId="+taskId+(force?" (强制)":""));localStorage.setItem("batchTaskId",taskId);localStorage.setItem("batchTotal",String(t));S._loggedCnt=-1;S._lastResultCnt=0;S._pollId=setInterval(async function(){try{var pr=await af("./scrape/batch/progress?taskId="+taskId);if(!pr.ok){stopBatch();log("批量任务丢失");return}var pd=await pr.json();if(pd.error){stopBatch();return}setP(true,Math.round(pd.current/pd.total*100));if(pd.lastLog&&pd.loggedCount!=S._loggedCnt){log(pd.lastLog);S._loggedCnt=pd.loggedCount}var fids=new Set((pd.failedIds||[]).map(Number));(pd.failedIds||[]).forEach(function(id){addFailed(id,"failed")});var results=pd.results||[];if(results.length>S._lastResultCnt){for(var i=S._lastResultCnt;i<results.length;i++){S._scraped.add(Number(results[i].songId))}S._lastResultCnt=results.length}updStats();if(S._tab==="songs")render();if(S._tab==="failed")renderReview();if(pd.status==="done"){clearInterval(S._pollId);S._pollId=0;localStorage.removeItem("batchTaskId");localStorage.removeItem("batchTotal");setP(true,100);var bs2=E("btnStop");if(bs2)bs2.disabled=true;var bf2=E("btnForce");if(bf2)bf2.disabled=false;var dl=0;results.forEach(function(r){if(S._loggedCnt===undefined||dl>=S._loggedCnt){var st=r.fileWriteStatus==="ok"?"ok":r.fileWriteStatus;log(r.artist+" - "+r.title+" | "+r.source+" | "+st,"ok")}dl++});log("完成: 成功"+pd.success+" 失败"+pd.failed+" 跳过"+pd.skipped);toast("成功"+pd.success+" 失败"+pd.failed);await loadSongs();setTimeout(function(){loadSongs()},2000);S.busy=false}}catch(e2){stopBatch()}},2000)}catch(e){log("批量异常:"+e.message,"e");stopBatch()}}
 async function batchForce(){batch(true)}
 async function clearScraped(){if(S.busy)return;if(!confirm("确定要清除所有刮削记录吗？"))return;try{await af("./storage/scraped",{method:"DELETE"})}catch(e){}S._scraped=new Set();updStats();if(S._tab==="songs")render();toast("已清除")}
-async function dlCover(){if(S.busy)return;var is=ids();if(!is.length){toast("请先选择歌曲");return}S.busy=true;setP(true,0);var ok=0,skip=0,fail=0,total=is.length;try{for(var i=0;i<is.length;i++){var id=is[i],s=findSong(id);if(!s||!s.cover_url||s.type!=="local"){skip++;continue}setP(true,Math.round((i+1)/total*100));try{var r=await af("./tags/"+id,{method:"PUT",body:JSON.stringify({cover_url:s.cover_url})}),d=await r.json();if(d.error){log("封面下载失败 #"+id+": "+d.error,"e");fail++}else{ok++;log("封面已下载 #"+id+" "+esc(s.artist)+" - "+esc(s.title),"ok")}}catch(e2){log("封面异常 #"+id+": "+e2.message,"e");fail++}await sleep(300)}await loadSongs();toast("封面: 成功"+ok+" 跳过"+skip+" 失败"+fail)}catch(e){log("下载封面异常:"+e.message,"e")}S.busy=false;setP(false,100)}
+async function dlCover(){if(S.busy)return;var is=ids();if(!is.length){toast("请先选择歌曲");return}S.busy=true;setP(true,0);var ok=0,skip=0,fail=0,total=is.length;try{for(var i=0;i<is.length;i++){var id=is[i],s=findSong(id);if(!s||s.type!=="local"){skip++;continue}setP(true,Math.round((i+1)/total*100));try{
+// 候选封面必须来自音源：宿主自身的 /api/v1/songs/:id/cover 回写只会得到 file_write=skipped（假成功）
+var cr=await af("./covers/"+id),cd=await cr.json();
+if(cd.error){fail++;log("封面候选获取失败 #"+id+"："+cd.error,"e");continue}
+var list=(cd.covers||[]).filter(function(c){return c&&c.url&&!/\/api\/v1\/songs\/[^/]+\/cover/.test(c.url)});
+if(!list.length){skip++;log("封面跳过 #"+id+"：各音源都没有可用封面","e");continue}
+var url=list[0].url;
+var r=await af("./tags/"+id,{method:"PUT",body:JSON.stringify({cover_url:url})}),d=await r.json().catch(function(){return{}});
+if(!r.ok||d.error){fail++;log("封面下载失败 #"+id+"："+(d.error||("HTTP "+r.status)),"e");continue}
+var fw=String(d.file_write||"").toLowerCase();
+if(fw==="failed"){fail++;log("封面写入文件失败 #"+id,"e")}
+else if(fw==="skipped"){skip++;log("封面跳过 #"+id+"：宿主判定无变化（file_write=skipped）","e")}
+else{ok++;if(s)s.cover_url=url;log("封面已写入 #"+id+" "+((s&&s.artist)||"")+" - "+((s&&s.title)||""),"ok")}
+}catch(e2){fail++;log("封面异常 #"+id+"："+e2.message,"e")}await sleep(250)}await loadSongs();toast("封面: 成功"+ok+" 跳过"+skip+" 失败"+fail)}catch(e){log("下载封面异常:"+e.message,"e")}S.busy=false;setP(false,100)}
 async function clearCover(){if(S.busy)return;var is=ids();if(!is.length){toast("请先选择歌曲");return}if(!confirm("确定要清除选中歌曲的嵌入式封面吗？"))return;S.busy=true;setP(true,0);var ok=0,skip=0,fail=0,total=is.length;try{for(var i=0;i<is.length;i++){var id=is[i],s=findSong(id);if(!s||s.type!=="local"){skip++;continue}setP(true,Math.round((i+1)/total*100));try{var r=await af("./cover/clear/"+id,{method:"POST"}),d=await r.json();if(d.error){log("封面清除失败 #"+id+": "+d.error,"e");fail++}else{ok++;log("封面已清除 #"+id+" "+esc(s.artist)+" - "+esc(s.title),"ok")}}catch(e2){log("清除异常 #"+id+": "+e2.message,"e");fail++}await sleep(300)}await loadSongs();toast("清除封面: 成功"+ok+" 跳过"+skip+" 失败"+fail)}catch(e){log("清除封面异常:"+e.message,"e")}S.busy=false;setP(false,100)}
 
 async function loadFailed(){try{var r=await af("./storage/failed"),d=await r.json();S.failedSongs=d||[]}catch(e){S.failedSongs=[]}}
@@ -859,7 +875,20 @@ async function batchAccept(){
   S._selectedIds.clear();var bc=E("batchCnt");if(bc)bc.textContent="已选 0";
   batch(false,sel);
 }
-function batchIgnore(){var cnt=S._selectedIds.size;S._selectedIds.clear();toast("已忽略 "+cnt+" 首")}
+async function batchIgnore(){
+  var sel=[];S._selectedIds.forEach(function(id){sel.push(id)});
+  if(!sel.length){toast("请先勾选歌曲");return}
+  S._selectedIds.clear();var bc=E("batchCnt");if(bc)bc.textContent="已选 0";
+  // 「忽略」= 标记为已应用（scraped_done），既不再自动刮削，也会从待校对移入已应用
+  var done=0;
+  for(var i=0;i<sel.length;i++){
+    try{var r=await af("./storage/scraped/"+sel[i],{method:"POST"});if(r.ok){S._scraped.add(Number(sel[i]));done++}}catch(e){}
+  }
+  await loadFailed();
+  updStats();
+  toast("已忽略 "+done+" 首（移入已应用，不再自动刮削）");
+  renderReview();
+}
 function selectReview(idx){
   S._reviewIdx=idx;var s=S._reviewSongs[idx];if(!s)return;
   E("fpList").querySelectorAll(".rp-item,.song-card").forEach(function(el,i){el.classList.toggle("active",i===idx)});
@@ -882,7 +911,7 @@ function renderDiffDetail(s,results,selIdx){
   selIdx=selIdx||0;if(selIdx>=results.length)selIdx=0;
   var detail=E("rpDetail");var r=results[selIdx];
   var dt=s.title||"",da=s.artist||"",dc=s.cover_url||"",dg=s.genre||"",dy=s.year||"",dk=s.track||"";
-  var rt=r.title||"",ra=r.artist||"",ra2=r.album||"未知专辑",rg=r.genre||"",ry=r.year||"",rk=r.track||"",rs=r.source||"",score=r.score?r.score.toFixed(2):"";
+  var rt=r.title||"",ra=r.artist||"",ra2=r.album||"未知专辑",rg=r.genre||"",ry=r.year||"",rk=r.track||"",rs=r.source_label||r.source||"",score=r.score?r.score.toFixed(2):"";
   var changed_t=rt!==dt,changed_a=ra!==da;
   var coverRight=r.cover_url?'<img loading="lazy" decoding="async" src="'+escH(r.cover_url)+'" style="width:44px;height:44px;border-radius:3px;object-fit:cover">':'<span style="color:var(--tx-2);font-size:10px">无封面</span>';
   var html='<div class="diff-wrap"><div class="diff-grid">'+
@@ -905,7 +934,7 @@ function renderDiffDetail(s,results,selIdx){
     '<div class="diff-actions"><button class="btn-d no" onclick="toast(\'已拒绝\')">拒绝</button><button class="btn-d" onclick="toast(\'编辑功能开发中\')">微调</button><button class="btn-d ok" onclick="doAcceptReview('+Number(s.id)+')">✓ 采纳</button></div></div>';
   html+='<div class="candidates-row">';
   results.slice(0,6).forEach(function(r2,i){
-    html+='<div class="cand'+(i===selIdx?' sel':'')+'" onclick="selectCand('+i+','+Number(s.id)+')"><div class="ct">'+esc(r2.title||"—")+'</div><div class="cm">'+esc(r2.artist||"—")+'</div><div class="cs">'+(r2.score?r2.score.toFixed(2):"—")+' · '+esc(r2.source)+'</div></div>'
+    html+='<div class="cand'+(i===selIdx?' sel':'')+'" onclick="selectCand('+i+','+Number(s.id)+')"><div class="ct">'+esc(r2.title||"—")+'</div><div class="cm">'+esc(r2.artist||"—")+'</div><div class="cs">'+(r2.score?r2.score.toFixed(2):"—")+' · '+esc(r2.source_label||r2.source)+'</div></div>'
   });
   html+='</div>';
   html+='<div id="coverGallery"><div style="padding:4px 0 2px;font-size:9px;color:var(--tx-2);text-transform:uppercase;letter-spacing:.5px">封面画廊</div><div style="text-align:center;padding:8px;color:var(--tx-2);font-size:11px"><span class="mi" style="font-size:14px;animation:spin 1s linear infinite;display:inline-block">autorenew</span> 加载封面中...</div></div>';
@@ -968,9 +997,9 @@ function loadCacheStats(){
 }
 function initSliders(){
   // cfgKey: 关联配置字段；linkKey: 联动字段（标题/艺术家权重和恒为 1）
-  [["sl-th",0.5,0.9,0.02,"",2,"score_threshold",null],
-   ["sl-ti",0.2,0.8,0.02,"%",0,"title_weight","sl-ar"],
-   ["sl-ar",0.2,0.8,0.02,"%",0,"artist_weight","sl-ti"]].forEach(function(cfg){
+  [["sl-th",0.1,0.9,0.01,"",2,"score_threshold",null],
+   ["sl-ti",0,1,0.02,"%",0,"title_weight","sl-ar"],
+   ["sl-ar",0,1,0.02,"%",0,"artist_weight","sl-ti"]].forEach(function(cfg){
     var el=E(cfg[0]);if(!el)return;
     var min=cfg[1],max=cfg[2],step=cfg[3],suffix=cfg[4],decimals=cfg[5],cfgKey=cfg[6],linkId=cfg[7];
     var valEl=E(cfg[0]+"-v");
@@ -1149,7 +1178,11 @@ async function orgPreview(){
     var ok=S._orgPreview.filter(function(c){return c.status==="ok"}).length;
     var conflict=S._orgPreview.filter(function(c){return c.status==="conflict"}).length;
     var skip=S._orgPreview.filter(function(c){return c.status==="skip"}).length;
-    toast("预览完成: "+ok+" 可执行, "+conflict+" 冲突"+(skip?", "+skip+" 跳过":""));
+    var err=S._orgPreview.filter(function(c){return c.status==="error"}).length;
+    if(!S._orgPreview.length){toast("预览没有返回结果，请检查目标路径是否在音乐库内");log("整理预览为空：宿主未返回任何变更","e");return}
+    var detail="";
+    if(!ok){var bad=S._orgPreview.filter(function(c){return c.status!=="ok"})[0];detail=bad?("；首个原因："+(bad.error||bad.status||"未知")):""}
+    toast("预览完成: "+ok+" 可执行, "+conflict+" 冲突"+(skip?", "+skip+" 跳过":"")+(err?", "+err+" 错误":"")+detail);
     loadOrgSongsWithPreview();
   }catch(e){toast("预览失败: "+e.message)}
   finally{S._orgBusy=false}
@@ -1178,8 +1211,9 @@ async function orgExecute(){
   if(S._orgBusy)return;S._orgBusy=true;
   try{
     if(!S._orgPreview||!S._orgPreview.length){toast("请先预览");return}
-    var items=S._orgPreview.filter(function(c){return c.status==="ok"}).map(function(c){return{id:c.id,target_path:c.new_path}});
-    if(!items.length){toast("没有可执行的变更");return}
+    var okPreview=S._orgPreview.filter(function(c){return c.status==="ok"});
+    if(!okPreview.length){var bad=S._orgPreview.filter(function(c){return c.status!=="ok"})[0];toast("没有可执行的变更"+(bad?("："+(bad.error||bad.status||"未知原因")):""));return}
+    var items=okPreview.map(function(c){return{id:c.id,target_path:c.new_path}});
     toast("正在执行...");
     var r=await af("./organize/execute",{method:"POST",body:JSON.stringify({items:items})});
     var d=await r.json();

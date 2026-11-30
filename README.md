@@ -1,4 +1,4 @@
-# 标签刮削插件 v2.3.1
+# 标签刮削插件 v2.4.0
 
 自动修正歌曲标题、艺术家、专辑，下载封面和歌词写入音频文件。支持声纹识别 + 国内源并发搜索，多级目录浏览，目录整理与重命名，歌词广告过滤，自动监测。
 
@@ -208,3 +208,17 @@
 宿主的手动刮削预览返回各已启用来源的候选（每源最多 5 条）、来源诊断与独立分数类型。AcoustID 分数表示音频指纹相似度，不代表关联标签正确率；与可靠文字信息冲突的结果保留给人工核对，批量自动刮削仍拒绝冲突写入。问号/乱码占位不视为可靠歌曲名。缺少关键词时，可用无冲突的高置信指纹身份继续查询文本源；仅点击保存后写入标签。
 
 English: Manual previews expose up to five candidates per enabled source, source diagnostics and separate fingerprint/text score kinds. Conflicting fingerprint labels remain available for explicit human review; automatic batches still abstain. Placeholder names do not veto fingerprints. Strong, non-conflicting identification can supply missing text-search keywords. Preparing/selecting candidates does not write tags.
+
+## 贡献者
+
+- [@leonzy](https://github.com/leonzy) — PR #24：大曲库分页浏览、歌词身份校验与跨歌曲借用拦截、咪咕/酷狗元数据字段映射修复、指纹标签冲突保护、分来源诊断与测试设施（v2.4.0）
+
+## 开发
+
+```bash
+npm install
+npm run typecheck   # 构建器不做类型检查，提交前必跑
+npm test            # node:test + jsdom（58 项）
+npm run build       # 生成 dist/tag.jsplugin.zip
+```
+
