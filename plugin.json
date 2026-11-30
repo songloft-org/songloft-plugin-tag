@@ -11,8 +11,8 @@
     "storage",
     "songs.read"
   ],
-  "entryHash": "afd7015876c5e9841a7311b92b5a29123e3cdfb2fb642bcc27cb28e95197e075",
-  "zipHash": "5d275295df409b75883bdf3727a5e8a7e5f329b7b5e5ed610ced1211cace3dab",
+  "entryHash": "90f26226563da81b4da57abd470c3d20020747927d57588abba51647e555a83a",
+  "zipHash": "f2c2fbfb5ade39d99dc8ee4e9ea60da40df8440aa552ea1fcfadcb596fa9d8ed",
   "updateUrl": "https://raw.githubusercontent.com/songloft-org/songloft-plugin-tag/main/plugin.json",
   "download_url": "https://github.com/songloft-org/songloft-plugin-tag/releases/download/v2.4.0/tag.jsplugin.zip"
 }

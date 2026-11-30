@@ -4,11 +4,59 @@ import { createRouter, jsonResponse } from '@songloft/plugin-sdk';
 const PAGE_SIZE = 100;
 type Row = Record<string, any>;
 const directoryCache = new Map<string, { at: number; value: any }>();
-export function clearBrowseCache() { directoryCache.clear(); }
+let foldersUnavailable = false;
+let musicRootCache: string | null = null;
+export function clearBrowseCache() { directoryCache.clear(); foldersUnavailable = false; musicRootCache = null; }
+async function musicRoot(): Promise<string> {
+  if (musicRootCache !== null) return musicRootCache;
+  const page = await hostJSON('/api/v1/songs?type=local&limit=1');
+  const filePath = String(page?.songs?.[0]?.file_path || '');
+  const cut = filePath.lastIndexOf('/');
+  musicRootCache = cut > 0 ? filePath.slice(0, cut) : '';
+  return musicRootCache;
+}
+// 2.13.x 正式版没有 /songs/folders（仅 dev 宿主有）：退化为 path_prefix + 解析 file_path 生成目录，
+// 保证发布版宿主也能分页浏览，而不是整页 500。
+async function legacyDirectory(path: string) {
+  const root = await musicRoot();
+  const prefix = path ? `${root}/${path}` : root;
+  const page = await hostJSON(`/api/v1/songs?type=local&path_prefix=${encodeURIComponent(prefix)}&limit=1000`);
+  const rows: Row[] = page.songs || [];
+  const folders = new Map<string, number>();
+  const direct: Row[] = [];
+  for (const row of rows) {
+    const filePath = String(row.file_path || '');
+    if (!filePath.startsWith(prefix)) continue;
+    const relative = filePath.slice(prefix.length).replace(/^\//, '');
+    const slash = relative.indexOf('/');
+    if (slash > 0) {
+      const name = relative.slice(0, slash);
+      folders.set(name, (folders.get(name) || 0) + 1);
+    } else {
+      direct.push(row);
+    }
+  }
+  return {
+    folders: [...folders.entries()]
+      .map(([name, count]) => ({ name, path: path ? `${path}/${name}` : name, song_count: count }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    songs: direct,
+    total_songs: direct.length,
+    music_path: root,
+  };
+}
 async function directoryPage(path: string) {
   const cached = directoryCache.get(path);
   if (cached && Date.now() - cached.at < 30000) return cached.value;
-  const value = await hostJSON(`/api/v1/songs/folders?path=${encodeURIComponent(path)}`);
+  let value: any = null;
+  if (!foldersUnavailable) {
+    try {
+      value = await hostJSON(`/api/v1/songs/folders?path=${encodeURIComponent(path)}`);
+    } catch {
+      foldersUnavailable = true;
+    }
+  }
+  if (!value) value = await legacyDirectory(path);
   // Avoid retaining large legacy-host direct-song responses in memory.
   if ((value.songs || []).length <= 200) {
     if (directoryCache.size >= 16) directoryCache.delete(directoryCache.keys().next().value!);
@@ -32,6 +80,21 @@ async function hostJSON(path: string): Promise<any> {
 }
 async function songPage(type: string, keyword: string, offset: number, limit: number) {
   return hostJSON(`/api/v1/songs?type=${encodeURIComponent(type)}&keyword=${encodeURIComponent(keyword)}&offset=${offset}&limit=${limit}`);
+}
+// 2.13.x 的 /songs 忽略 ids/id 过滤参数：校对页按 ID 逐个取详情（限并发），
+// 否则会把「全库前 N 首」当成校对列表。
+async function songsByIds(ids: number[]): Promise<Row[]> {
+  const out: Row[] = [];
+  const queue = ids.slice();
+  const workers = Array.from({ length: Math.min(6, queue.length) }, async () => {
+    for (;;) {
+      const id = queue.shift();
+      if (id === undefined) return;
+      try { out.push(await hostJSON(`/api/v1/songs/${id}`)); } catch { /* 单曲失败不影响整页 */ }
+    }
+  });
+  await Promise.all(workers);
+  return out;
 }
 async function displaySongs(rows: Row[]) {
   const token = await songloft.plugin.getToken();
@@ -108,10 +171,7 @@ export function registerBrowseRoutes(router: ReturnType<typeof createRouter>) {
       const kind = q.get('kind') || 'green';
       const ids = groups[kind as keyof typeof groups] || groups.green;
       const page = ids.slice(offset, offset + limit);
-      const result = page.length ? await hostJSON(`/api/v1/songs/batch?ids=${page.join(',')}`) : { songs: [] };
-      const rows: Row[] = Array.isArray(result) ? result : result.songs || [];
-      const byID = new Map(rows.map(row => [Number(row.id), row]));
-      const ordered = page.map(id => byID.get(id)).filter(Boolean) as Row[];
+      const ordered = page.length ? (await songsByIds(page)).sort((a, b) => page.indexOf(Number(a.id)) - page.indexOf(Number(b.id))) : [];
       return jsonResponse({ songs: await displaySongs(ordered), total: ids.length, offset, limit,
         counts: { green: groups.green.length, yellow: groups.yellow.length, red: groups.red.length } });
     } catch (e: any) { return jsonResponse({ error: e.message || String(e) }, 500); }
