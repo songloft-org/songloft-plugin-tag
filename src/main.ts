@@ -1,6 +1,8 @@
 /// <reference types="@songloft/plugin-sdk" />
 import { jsonResponse, createRouter, type HTTPRequest, type HTTPResponse } from '@songloft/plugin-sdk';
 import { toSimplified } from './t2s';
+import { registerBrowseRoutes, clearBrowseCache } from './browser';
+import { registerManualScrapeRoutes } from './manual-scrape';
 import { scrapeSong, doScrape, writeTags, clearCover, ensureBackup, type ScrapeResult } from './scraper';
 import { loadConfig, saveConfig, DEFAULT_CONFIG, searchNetease, searchQQMusic, searchKuGou, searchMiGu, searchKuWo, extractCandidates, type ScraperConfig, type SearchResult } from './sources';
 import { scoreMatch } from './scoring';
@@ -10,6 +12,8 @@ import { cacheCount, cacheClear, cacheCleanup } from './cache';
 import { createSemaphore } from './semaphore';
 
 const router = createRouter();
+registerBrowseRoutes(router);
+registerManualScrapeRoutes(router);
 
 // ---- SSRF 防护：内网地址拦截 ----
 function isBadHost(url: string): boolean {
@@ -173,6 +177,13 @@ router.put('/config', async (req) => {
     const current = await loadConfig();
     const merged = { ...current, ...updates };
 
+    for (const [key, label] of [['qqmusic_api_url', 'QQ音乐'], ['netease_api_url', '网易云'], ['kugou_api_url', '酷狗'], ['kuwo_api_url', '酷我']]) {
+      const value = merged[key];
+      if (value && (typeof value !== 'string' || !/^https?:\/\/[^\s/?#]+(?:[/?#]|$)/i.test(value))) {
+        return jsonResponse({ error: `${label}需要完整的 HTTP/HTTPS API 地址，不能填写 API Key` }, 400);
+      }
+    }
+
     // 自动推导开关：有 Key/URL 则开启，清空则关闭
     merged.enable_acoustid = !!(merged.acoustid_api_key);
     merged.enable_netease  = !!(merged.netease_api_url);
@@ -244,9 +255,10 @@ router.get('/config/status', async (_req) => {
   if (cfg.acoustid_api_key) {
     probes.push((async () => {
       try {
-        const resp = await fetch(
-          `https://api.acoustid.org/v2/lookup?client=${cfg.acoustid_api_key}&duration=1&fingerprint=AQAAzJg8U&meta=recordingids`
-        );
+        const resp = await fetch('https://api.acoustid.org/v2/lookup', {
+          method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Fetch-Timeout-Ms': '4000' },
+          body: `client=${encodeURIComponent(cfg.acoustid_api_key)}&duration=1&fingerprint=AQAAzJg8U&meta=recordingids`,
+        });
         const data = await resp.json();
         // status='ok' → 正常；error.code=3(指纹无效,返回400) → key 有效
         result['acoustid'] = data?.status === 'ok' || data?.error?.code === 3;
@@ -1254,6 +1266,7 @@ async function onDeinit(): Promise<void> {
 }
 
 async function onHTTPRequest(req: HTTPRequest): Promise<HTTPResponse> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') clearBrowseCache();
   return router.handle(req);
 }
 

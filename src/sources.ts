@@ -1,4 +1,5 @@
 /// <reference types="@songloft/plugin-sdk" />
+import { searchQQ } from './qq-search';
 import { rateLimitWait } from './ratelimit';
 import { circuitIsOpen, circuitSuccess, circuitFailure } from './circuit';
 
@@ -7,6 +8,24 @@ import { circuitIsOpen, circuitSuccess, circuitFailure } from './circuit';
 // ============================================================
 
 import { scoreMatch, setScoreWeights } from './scoring';
+import { toSimplified } from './t2s';
+
+const identityText = (value: string) => toSimplified(value).toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+
+export function sameLyricSong(expected: { artist: string; title: string }, found: { artist: string; title: string }): boolean {
+  if (!expected.artist || !expected.title || !found.artist || !found.title) return false;
+  if (identityText(expected.title) !== identityText(found.title)) return false;
+  const names = (value: string) => value.split(/\s*(?:\/|、|;|；|&|＆)\s*/).map(identityText).filter(Boolean);
+  return identityText(expected.artist) === identityText(found.artist) || names(expected.artist).every(name => names(found.artist).includes(name));
+}
+
+export function lyricsIdentityMatches(text: string, expected: { artist: string; title: string }): boolean {
+  const title = text.match(/\[ti:([^\]]+)\]/i)?.[1]?.trim();
+  const artist = text.match(/\[ar:([^\]]+)\]/i)?.[1]?.trim();
+  // Missing LRC headers are common; explicit conflicting headers are never safe.
+  return (!title || identityText(title) === identityText(expected.title)) &&
+    (!artist || sameLyricSong(expected, { artist, title: expected.title }));
+}
 
 import { ModeOfOperation, utils } from 'aes-js';
 
@@ -160,7 +179,7 @@ export interface SearchResult {
 
 // ---- AcoustID / MusicBrainz ----
 // 使用主程序已计算的 Chromaprint fingerprint，无需插件自行安装 fpcalc。
-export async function searchAcoustid(fingerprint: string, duration: number, apiKey: string): Promise<SearchResult[]> {
+export async function searchAcoustid(fingerprint: string, duration: number, apiKey: string, onDiagnostic?: (reason: string) => void): Promise<SearchResult[]> {
   if (!fingerprint) {
     songloft.log.warn('[acoustid] 歌曲无指纹，降级到文本搜索');
     return [];
@@ -170,17 +189,27 @@ export async function searchAcoustid(fingerprint: string, duration: number, apiK
     // 使用 POST 避免指纹过长导致 URL 414（Chromaprint base64 指纹长度与歌曲时长成正比）
     const body = `client=${encodeURIComponent(apiKey)}&duration=${Math.round(duration)}&fingerprint=${encodeURIComponent(fingerprint)}&meta=recordingids`;
 
-    const resp = await fetchWithRetry('https://api.acoustid.org/v2/lookup', {
+    const resp = await fetch('https://api.acoustid.org/v2/lookup', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         'User-Agent': 'songloft-plugin-tag/1.0',
+        'X-Fetch-Timeout-Ms': '4000',
       },
       body,
     });
 
-    const data = await resp.json();
-    if (data.status !== 'ok') return [];
+    let data: any;
+    try { data = await resp.json(); }
+    catch { throw new Error(`HTTP ${resp.status}，服务未返回有效 JSON`); }
+    if (data.status !== 'ok') {
+      const code = Number(data.error?.code);
+      onDiagnostic?.(code === 4
+        ? '音频指纹：AcoustID 应用 API Key 无效（错误码 4）。请填写注册应用获得的 Application API Key，不是账户的 User API Key；继续文字搜索'
+        : `音频指纹：AcoustID 请求失败（HTTP ${resp.status}${Number.isFinite(code) ? `，业务错误码 ${code}` : ''}），继续文字搜索`);
+      return [];
+    }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 
     const results: SearchResult[] = [];
     for (const result of (data.results || []).slice(0, 3)) {
@@ -201,6 +230,7 @@ export async function searchAcoustid(fingerprint: string, duration: number, apiK
     }
     return results;
   } catch (e: any) {
+    onDiagnostic?.(`音频指纹：AcoustID 接口失败（${e.message || e}${/HTTP 400/.test(e.message || '') ? '；请检查 AcoustID Key' : ''}），继续文字搜索`);
     songloft.log.warn(`[acoustid] 搜索失败: ${e.message || e}`);
     return [];
   }
@@ -356,32 +386,10 @@ export async function searchNetease(keyword: string, apiUrl: string): Promise<Se
 
 // ---- QQ 音乐 ----
 export async function searchQQMusic(keyword: string, apiUrl: string): Promise<SearchResult[]> {
-  if (!apiUrl || !isHostnameAllowed(apiUrl)) return [];
-  const resp = await fetchWithRetry(
-    `${apiUrl}?w=${encodeURIComponent(keyword)}&format=json&n=3`,
-    {
-      headers: {
-        'Referer': 'https://y.qq.com',
-        'User-Agent': 'Mozilla/5.0',
-      },
-    }
-  );
-
-  const data = await resp.json();
-  const songs = data?.data?.song?.list || [];
-  return songs.map((s: any) => ({
-    artist: s.singer?.[0]?.name || '',
-    title: s.songname || '',
-    album: s.albumname || '',
-    cover_url: s.albummid ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${s.albummid}.jpg` : undefined,
-    sourceId: s.songmid || undefined,
-    release_date: undefined,
-    genre: '',
-    year: '',
-    track: s.index ? String(s.index) : '',
-    score: 0,
-    source: 'qqmusic',
-  }));
+  if (!apiUrl || !isHostnameAllowed(apiUrl)) throw new Error('QQ音乐 API 地址不可用');
+  return searchQQ(keyword, apiUrl, (url, init) => fetchWithRetry(url, {
+    ...init, headers: { ...init?.headers, 'X-Fetch-Timeout-Ms': '5000' },
+  }, 1));
 }
 
 // ---- 酷狗音乐 ----
@@ -403,7 +411,7 @@ export async function searchKuGou(keyword: string, apiUrl: string): Promise<Sear
     sourceId: s.Hash || s.FileHash || undefined,
     release_date: undefined,
     genre: '',
-    year: s.Chapter || '',
+    year: '', // Chapter is not a release year.
     track: s.FileSort ? String(s.FileSort) : '',
     score: 0,
     source: 'kugou',
@@ -435,12 +443,15 @@ export async function searchMiGu(keyword: string): Promise<SearchResult[]> {
     artist: (s.singers || []).map((si: any) => si.name).join(',') || '',
     title: s.name || '',
     album: (s.albums || []).map((a: any) => a.name).join(',') || s.album || '',
-    cover_url: s.imgItems?.[s.imgItems.length - 1]?.img ? `https://d.musicapp.migu.cn${s.imgItems[s.imgItems.length - 1].img}` : undefined,
+    cover_url: s.imgItems?.[s.imgItems.length - 1]?.img
+      ? (/^https?:\/\//i.test(s.imgItems[s.imgItems.length - 1].img) ? s.imgItems[s.imgItems.length - 1].img
+        : `https:${s.imgItems[s.imgItems.length - 1].img.startsWith('//') ? '' : '//d.musicapp.migu.cn'}${s.imgItems[s.imgItems.length - 1].img}`)
+      : undefined,
     sourceId: s.contentId ? String(s.contentId) : undefined,
     release_date: undefined,
     genre: s.tagNames || '',
-    year: s.copyright ? String(s.copyright) : '',
-    track: s.songId || '',
+    year: '', // copyright is an availability flag, not a release year.
+    track: '', // songId is a service ID, not the album track number.
     score: 0,
     source: 'migu',
   }));
@@ -647,18 +658,25 @@ async function fetchLyricsKuGou(hash: string, albumId?: string): Promise<string>
 }
 
 /** 根据搜索结果拉歌词 */
-async function fetchLyricsForResult(r: SearchResult): Promise<string> {
+async function fetchLyricsForResult(r: SearchResult, onDiagnostic?: (reason: string) => void): Promise<string> {
   if (!r.sourceId) return '';
+  let lyrics = '';
   switch (r.source) {
     case 'netease':
-      return fetchLyricsNetease(r.sourceId);
+      lyrics = await fetchLyricsNetease(r.sourceId); break;
     case 'qqmusic':
-      return fetchLyricsQQ(r.sourceId);
+      lyrics = await fetchLyricsQQ(r.sourceId); break;
     case 'kugou':
-      return fetchLyricsKuGou(r.sourceId);
+      lyrics = await fetchLyricsKuGou(r.sourceId); break;
     default:
       return '';
   }
+  if (lyrics && !lyricsIdentityMatches(lyrics, r)) {
+    songloft.log.warn(`[enrich] 丢弃歌词：${r.source} 的歌词标题或歌手与候选不符`);
+    onDiagnostic?.('歌词补充：来源返回的歌词标题或歌手与候选不符，已丢弃');
+    return '';
+  }
+  return lyrics;
 }
 
 // ============================================================
@@ -682,7 +700,8 @@ export async function enrichFromChineseSources(
   artist: string,
   title: string,
   candidate: { artist: string; title: string },
-  cfg: ScraperConfig
+  cfg: ScraperConfig,
+  onDiagnostic?: (reason: string) => void
 ): Promise<EnrichResult> {
   songloft.log.info(`[enrich] 开始 enrichment: ${artist} - ${title}`);
   const keyword = `${artist} ${title}`.trim();
@@ -733,10 +752,14 @@ export async function enrichFromChineseSources(
 
   await Promise.allSettled(enrichTasks);
 
+  // Search providers may match an album name rather than the track. Scores
+  // and a matching performer alone cannot authorize unrelated enrichments.
+  const matchingResults = allResults.filter(result => sameLyricSong(candidate, result));
+
   // 选最高分
   let best: SearchResult | null = null;
   let bestScore = -1;
-  for (const r of allResults) {
+  for (const r of matchingResults) {
     if (r.score > bestScore) {
       bestScore = r.score;
       best = r;
@@ -744,6 +767,7 @@ export async function enrichFromChineseSources(
   }
 
   if (!best) {
+    onDiagnostic?.(allResults.length ? '歌词补充：没有歌名、歌手均一致的候选，未采用其他歌曲的歌词' : '歌词补充：来源没有返回可用候选');
     songloft.log.info('[enrich] 国内源无匹配，封面/歌词留空');
     return {};
   }
@@ -753,7 +777,7 @@ export async function enrichFromChineseSources(
   // 如果最佳结果没有封面，从其他结果中找有封面的
   let coverUrl = best.cover_url;
   if (!coverUrl) {
-    for (const r of allResults) {
+    for (const r of matchingResults) {
       if (r.cover_url) {
         coverUrl = r.cover_url;
         songloft.log.info(`[enrich] 最佳结果无封面，fallback 到 ${r.source} 的封面`);
@@ -766,7 +790,7 @@ export async function enrichFromChineseSources(
   let lyrics = '';
   if (best.sourceId) {
     try {
-      lyrics = await fetchLyricsForResult(best);
+      lyrics = await fetchLyricsForResult(best, onDiagnostic);
       if (lyrics) {
         songloft.log.info(`[enrich] 歌词下载成功 (${best.source}, ${lyrics.length} 字)`);
       }
@@ -776,10 +800,10 @@ export async function enrichFromChineseSources(
   }
   // 多源兜底
   if (!lyrics) {
-    for (const r of allResults) {
+    for (const r of matchingResults) {
       if (r.source === best.source || !r.sourceId) continue;
       try {
-        lyrics = await fetchLyricsForResult(r);
+        lyrics = await fetchLyricsForResult(r, onDiagnostic);
         if (lyrics) {
           songloft.log.info(`[enrich] 歌词兜底成功 (${r.source}, ${lyrics.length} 字)`);
           break;
@@ -806,77 +830,7 @@ export async function enrichFromChineseSources(
   };
 }
 
-// ---- 辅助：从文件名提取候选标签 ----
-// CD 翻录歌曲常见垃圾元数据：优先用文件名
-const GARBAGE_TITLE = /^(?:trad|track|unknown|audio\s*track|cd\s*track|data\s*track|\d+)$/i;
-const GARBAGE_ARTIST = /^(?:unknown|various|未知|佚名)$/i;
-
-export function extractCandidate(filePath: string, existingTags?: { artist?: string; title?: string }): { artist: string; title: string } {
-  // 清洗 DB 元数据
-  if (existingTags?.artist && existingTags?.title) {
-    const art = cleanFilenameNoise(existingTags.artist);
-    const tit = cleanFilenameNoise(existingTags.title);
-    // CD 翻录的垃圾元数据（如标题是"Track 01"、"trad 1"），退回到文件名提取
-    if (!GARBAGE_TITLE.test(tit) && !GARBAGE_ARTIST.test(art)) {
-      return { artist: art, title: tit };
-    }
-  }
-
-  // 从文件名提取 "艺术家 - 歌名" 或 "歌名 - 艺术家" 模式
-  const fileName = cleanFilenameNoise(
-    filePath.replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '')
-  );
-
-  const match = fileName.match(/^(.+?)\s*-\s*(.+?)(?:\s*\(.*?\))?\s*$/);
-  if (match) {
-    return { artist: cleanFilenameNoise(match[1]), title: cleanFilenameNoise(match[2]) };
-  }
-
-  return { artist: '', title: fileName };
-}
-
-/**
- * 返回文件名的两种候选排序（artist-title 和 title-artist），
- * 供 doScrape 在得分不佳时尝试反向排序。
- * 若文件名不含分隔符或无 DB 元数据，则只返回一种。
- */
-export function extractCandidates(filePath: string, existingTags?: { artist?: string; title?: string }): { artist: string; title: string }[] {
-  // 有有效 DB 元数据时只返回一种
-  if (existingTags?.artist && existingTags?.title) {
-    const art = cleanFilenameNoise(existingTags.artist);
-    const tit = cleanFilenameNoise(existingTags.title);
-    if (!GARBAGE_TITLE.test(tit) && !GARBAGE_ARTIST.test(art)) {
-      return [{ artist: art, title: tit }];
-    }
-  }
-
-  const fileName = cleanFilenameNoise(
-    filePath.replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '')
-  );
-
-  const match = fileName.match(/^(.+?)\s*-\s*(.+?)(?:\s*\(.*?\))?\s*$/);
-  if (match) {
-    const a = cleanFilenameNoise(match[1]);
-    const b = cleanFilenameNoise(match[2]);
-    // 两种排序：正常 (a - b) 和反向 (b - a)，去重
-    const primary = { artist: a, title: b };
-    const reversed = { artist: b, title: a };
-    if (a === b) return [primary];
-    return [primary, reversed];
-  }
-
-  return [{ artist: '', title: fileName }];
-}
-
-/** 剥离音质/版本标签，提高搜索匹配率 */
-function cleanFilenameNoise(s: string): string {
-  return s
-    .replace(/\[(?:FLAC|MP3|WAV|APE|WMA|OGG|320k?|128k?|192k?|256k?|HQ|SQ|Hi[-\s]?Res|无损|高音质|MV)\]/gi, '')
-    .replace(/\((?:Live|Remix|Cover|伴奏|纯音乐|Instrumental|Acoustic|Demo|Bonus\s?Track)\)/gi, '')
-    .replace(/\s*(?:feat\.?|ft\.?)\s*.+?(?:\s*[-–—]\s*|$)/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+export { extractCandidate, extractCandidates } from './candidates';
 
 // ---- 从配置读取/保存 ----
 const CONFIG_KEY = 'scraper_config';
