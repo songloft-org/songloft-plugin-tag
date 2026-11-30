@@ -219,7 +219,9 @@ English: Manual previews expose up to five candidates per enabled source, source
 ```bash
 npm install
 npm run typecheck   # 构建器不做类型检查，提交前必跑
-npm test            # node:test + jsdom（58 项）
+npm test            # node:test + jsdom（66 项）
 npm run build       # 生成 dist/tag.jsplugin.zip
 ```
+
+工作记录、关键决策与踩坑见 [docs/](docs/README.md)。
 
