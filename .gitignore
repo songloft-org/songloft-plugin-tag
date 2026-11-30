@@ -6,14 +6,19 @@ _install.js
 _repack.js
 _fullbuild.js
 
+# 本地开发记录 / 私有文档（不入库）
+docs/
+LESSONS.md
+AUDIT-*.md
+FIXPLAN.md
 AGENTS.md
 CLAUDE.md
-reasonix.toml
 迭代方向.md
-tmp_*
+reasonix.toml
+
 .codegraph/
 .cache/
 .reasonix/
 .mimocode/
 .github/
-FIXPLAN.md
+tmp_*

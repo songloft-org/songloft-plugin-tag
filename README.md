@@ -223,5 +223,3 @@ npm test            # node:test + jsdom（66 项）
 npm run build       # 生成 dist/tag.jsplugin.zip
 ```
 
-工作记录、关键决策与踩坑见 [docs/](docs/README.md)。
-
