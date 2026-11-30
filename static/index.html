@@ -517,6 +517,8 @@ body{background:var(--bg);color:var(--tx);font-size:14px;line-height:1.65;overfl
       <h4>性能优化</h4>
       <div class="adv-row"><label>最大并发</label><div style="display:flex;align-items:center;gap:6px"><input id="cfg_max_con" type="range" min="1" max="16" value="2" style="width:100px" aria-label="最大并发数"><span class="val" id="cfg_max_con_v">2</span></div></div>
       <div class="adv-row"><label>自动监测</label><div class="toggle" id="tog-scan" onclick="toggleCfg('enable_auto_scan')"><div class="knob"></div></div></div>
+        <div class="adv-row"><label>匿名使用统计</label><div class="toggle" id="tog-stats" onclick="toggleCfg('enable_stats')"><div class="knob"></div></div></div>
+        <span class="eg">仅上报匿名计数（安装/升级/日活/月活/版本），不含曲库、文件名或任何内容</span>
       <div class="adv-row"><label>扫描间隔（分钟）</label><input id="cfg_scan_int" type="number" min="5" max="1440" value="30" style="width:60px" aria-label="扫描间隔"></div>
     </div>
     <div class="adv-cfg">
@@ -566,9 +568,9 @@ function setupMobile(){var mb=E("menuBtn"),dt=E("dTabs"),mt=E("mTabs");if(isMobi
 function showSrc(panelId){document.querySelectorAll(".src-panel").forEach(function(p){p.style.display="none"});var p=E(panelId);if(p)p.style.display="block";var map={"src-acoustid":0,"src-netease":1,"src-qqmusic":2,"src-kugou":3,"src-kuwo":4,"src-migu":5};var srcs=["acoustid","netease","qqmusic","kugou","kuwo","migu"];var chips=document.querySelectorAll("#srcChips .chip");chips.forEach(function(c,i){c.classList.remove("on");c.setAttribute("aria-pressed","false");var st=S.srcStatus[srcs[i]];if(st===true)c.classList.add("green");else if(st===false)c.classList.add("red")});if(chips[map[panelId]]){chips[map[panelId]].classList.add("on");chips[map[panelId]].setAttribute("aria-pressed","true")}}
 
 async function loadCfg(){for(var i=0;i<3;i++){try{var r=await af("./config"),t=await r.text();try{S.cfg=JSON.parse(t);uiCfg();return}catch(e2){if(i<2){await sleep(800);continue}log("cfg parse err","e")}}catch(e){if(i<2){await sleep(800);continue}log("cfg load err:"+e.message,"e")}}}
-function uiCfg(){var el;el=E("cfg_ak");if(el)el.value=S.cfg.acoustid_api_key||"";el=E("cfg_nu");if(el)el.value=S.cfg.netease_api_url||"";el=E("cfg_qu");if(el)el.value=S.cfg.qqmusic_api_url||"";el=E("cfg_ku");if(el)el.value=S.cfg.kugou_api_url||"";el=E("cfg_kw");if(el)el.value=S.cfg.kuwo_api_url||"";el=E("cfg_migu");if(el)el.checked=!!S.cfg.enable_migu;el=E("cfg_ad_kw");if(el)el.value=S.cfg.ad_filter_keywords||"";el=E("cfg_max_con");if(el){el.value=S.cfg.max_concurrency||2;var v=E("cfg_max_con_v");if(v)v.textContent=el.value}el=E("cfg_scan_int");if(el)el.value=S.cfg.auto_scan_interval||30;syncToggle("tog-ad",S.cfg.enable_ad_filter!==false);syncToggle("tog-scan",S.cfg.enable_auto_scan===true)}
+function uiCfg(){var el;el=E("cfg_ak");if(el)el.value=S.cfg.acoustid_api_key||"";el=E("cfg_nu");if(el)el.value=S.cfg.netease_api_url||"";el=E("cfg_qu");if(el)el.value=S.cfg.qqmusic_api_url||"";el=E("cfg_ku");if(el)el.value=S.cfg.kugou_api_url||"";el=E("cfg_kw");if(el)el.value=S.cfg.kuwo_api_url||"";el=E("cfg_migu");if(el)el.checked=!!S.cfg.enable_migu;el=E("cfg_ad_kw");if(el)el.value=S.cfg.ad_filter_keywords||"";el=E("cfg_max_con");if(el){el.value=S.cfg.max_concurrency||2;var v=E("cfg_max_con_v");if(v)v.textContent=el.value}el=E("cfg_scan_int");if(el)el.value=S.cfg.auto_scan_interval||30;syncToggle("tog-ad",S.cfg.enable_ad_filter!==false);syncToggle("tog-scan",S.cfg.enable_auto_scan===true);syncToggle("tog-stats",S.cfg.enable_stats!==false)}
 function syncToggle(id,on){var el=E(id);if(!el)return;el.classList.toggle("on",on)}
-function toggleCfg(key){S.cfg[key]=!S.cfg[key];var map={enable_ad_filter:"tog-ad",enable_auto_scan:"tog-scan"};syncToggle(map[key],S.cfg[key])}
+function toggleCfg(key){S.cfg[key]=!S.cfg[key];var map={enable_ad_filter:"tog-ad",enable_auto_scan:"tog-scan",enable_stats:"tog-stats"};syncToggle(map[key],S.cfg[key])}
 async function saveCfg(){
  if(S.cfgSaving)return;
  var err=E("cfgSaveError"),btn=E("cfgSaveBtn");

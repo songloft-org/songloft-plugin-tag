@@ -90,7 +90,10 @@ async function songsByIds(ids: number[]): Promise<Row[]> {
     for (;;) {
       const id = queue.shift();
       if (id === undefined) return;
-      try { out.push(await hostJSON(`/api/v1/songs/${id}`)); } catch { /* 单曲失败不影响整页 */ }
+      try {
+        const row = await hostJSON(`/api/v1/songs/${id}`);
+        if (row && typeof row === 'object') out.push(row);
+      } catch { /* 单曲失败不影响整页 */ }
     }
   });
   await Promise.all(workers);

@@ -134,6 +134,8 @@ export interface ScraperConfig {
   enable_auto_scan: boolean;
   /** 自动扫描间隔（分钟，默认 30） */
   auto_scan_interval: number;
+  /** 匿名使用统计（安装/升级/日活/月活/版本分布），默认开启 */
+  enable_stats: boolean;
 }
 
 export const DEFAULT_CONFIG: ScraperConfig = {
@@ -156,6 +158,7 @@ export const DEFAULT_CONFIG: ScraperConfig = {
   max_concurrency: 2,
   enable_auto_scan: false,
   auto_scan_interval: 30,
+  enable_stats: true,
 };
 
 // ---- 搜索结果类型 ----

@@ -11,6 +11,7 @@ import { circuitStatus, circuitReset } from './circuit';
 import { cacheCount, cacheClear, cacheCleanup } from './cache';
 import { createSemaphore } from './semaphore';
 import { sourceLabel } from './scrape-diagnostics';
+import { runTelemetry } from './telemetry';
 
 const router = createRouter();
 registerBrowseRoutes(router);
@@ -86,25 +87,17 @@ async function clearScrapedDone(): Promise<void> {
   await scrapedWriteChain;
 }
 
-// 埋点统计（首次安装/升级记数）
+// 匿名使用统计：安装/升级/日活/月活/版本分布（设置里可关闭；失败静默）
 async function reportStats(): Promise<void> {
   try {
-    const DEV_ID = 'plugin_stats_device_id';
-    const LAST_VER = 'plugin_stats_last_ver';
-    let deviceId = await songloft.storage.get(DEV_ID);
-    const lastVer = await songloft.storage.get(LAST_VER);
-    const currentVer = '2.3.1';
-    const isNew = !deviceId;
-    const isUpgrade = lastVer && lastVer !== currentVer;
-    if (!isNew && !isUpgrade) return;
-    if (isNew) {
-      deviceId = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-      await songloft.storage.set(DEV_ID, deviceId);
-    }
-    await songloft.storage.set(LAST_VER, currentVer);
-    // 用免费计数器 API（无需 token，GET 即计数）
-    const key = isNew ? 'songloft-tag-installs' : 'songloft-tag-upgrades';
-    await fetch(`https://countapi.mileshilliard.com/api/v1/hit/${key}`);
+    const cfg = await loadConfig();
+    if (cfg.enable_stats === false) return;
+    await runTelemetry({
+      get: key => songloft.storage.get(key),
+      set: (key, value) => songloft.storage.set(key, value),
+      fetchText: url => fetch(url),
+      now: () => Date.now(),
+    });
   } catch { /* 统计失败不影响功能 */ }
 }
 

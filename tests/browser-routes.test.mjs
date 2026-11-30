@@ -26,10 +26,16 @@ test('review reads only one metadata page while retaining whole-library counters
  const h=harness(url=>{
   if(url.pathname.endsWith('/ids'))return Array.from({length:70518},(_,i)=>i+1);
   if(url.pathname.endsWith('/batch'))return {songs:url.searchParams.get('ids').split(',').reverse().map(id=>({id:Number(id),type:'local'}))};
+  const single=url.pathname.match(/\/songs\/(\d+)$/);
+  if(single)return {id:Number(single[1]),type:'local',title:`song ${single[1]}`};
  },{scraped_done:[1,2],failed_songs:JSON.stringify([{id:3}])});
  const page=await h.request('/browse/review','kind=yellow&offset=1000&limit=100');
  assert.equal(page.songs.length,100);assert.equal(page.total,70515);assert.deepEqual(page.counts,{green:2,red:1,yellow:70515});
- assert.equal(page.songs[0].id,1004);assert.equal(h.calls.find(u=>u.pathname.endsWith('/batch')).searchParams.get('ids').split(',').length,100);
+ assert.equal(page.songs[0].id,1004);
+ const perId=h.calls.filter(u=>/\/songs\/\d+$/.test(u.pathname));
+ const batch=h.calls.filter(u=>u.pathname.endsWith('/batch'));
+ assert.equal(perId.length,100,'只按当前页 100 个 ID 取详情');
+ assert.equal(batch.length,0,'2.13.x 忽略 ids 过滤，不再走批量端点');
 });
 test('remote and radio pages are complete at their boundary without loading either source in full',async()=>{
  const h=harness(url=>{const remote=url.searchParams.get('type')==='remote',total=remote?120:30,offset=Number(url.searchParams.get('offset')),limit=Number(url.searchParams.get('limit'));return {total,songs:Array.from({length:Math.max(0,Math.min(total-offset,limit))},(_,i)=>({id:(remote?0:120)+offset+i+1,type:remote?'remote':'radio'}))}});
