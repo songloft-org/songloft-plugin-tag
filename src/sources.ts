@@ -136,6 +136,10 @@ export interface ScraperConfig {
   auto_scan_interval: number;
   /** 匿名使用统计（安装/升级/日活/月活/版本分布），默认开启 */
   enable_stats: boolean;
+  /** 刮削时是否写入封面（关闭则保留下载封面开关，仅不写回） */
+  write_cover: boolean;
+  /** 刮削时是否写入歌词（关闭则不下载、不写回歌词） */
+  write_lyrics: boolean;
 }
 
 export const DEFAULT_CONFIG: ScraperConfig = {
@@ -159,6 +163,8 @@ export const DEFAULT_CONFIG: ScraperConfig = {
   enable_auto_scan: false,
   auto_scan_interval: 30,
   enable_stats: true,
+  write_cover: true,
+  write_lyrics: true,
 };
 
 // ---- 搜索结果类型 ----
@@ -704,7 +710,8 @@ export async function enrichFromChineseSources(
   title: string,
   candidate: { artist: string; title: string },
   cfg: ScraperConfig,
-  onDiagnostic?: (reason: string) => void
+  onDiagnostic?: (reason: string) => void,
+  options?: { skipLyrics?: boolean }
 ): Promise<EnrichResult> {
   songloft.log.info(`[enrich] 开始 enrichment: ${artist} - ${title}`);
   const keyword = `${artist} ${title}`.trim();
@@ -789,9 +796,9 @@ export async function enrichFromChineseSources(
     }
   }
 
-  // 拉歌词（多源兜底：最佳源失败时尝试其他有 sourceId 的源）
+  // 拉歌词（多源兜底：最佳源失败时尝试其他有 sourceId 的源）；关闭歌词写入时不发起下载
   let lyrics = '';
-  if (best.sourceId) {
+  if (!options?.skipLyrics && best.sourceId) {
     try {
       lyrics = await fetchLyricsForResult(best, onDiagnostic);
       if (lyrics) {
@@ -802,7 +809,7 @@ export async function enrichFromChineseSources(
     }
   }
   // 多源兜底
-  if (!lyrics) {
+  if (!options?.skipLyrics && !lyrics) {
     for (const r of matchingResults) {
       if (r.source === best.source || !r.sourceId) continue;
       try {

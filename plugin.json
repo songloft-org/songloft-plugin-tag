@@ -1,6 +1,6 @@
 {
   "name": "标签刮削",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "智能刮削音乐标签：多源并发搜索 + 多级目录浏览，自动修正标题/艺术家/专辑，下载封面并写入音频文件",
   "author": "Songloft Team",
   "entryPath": "tag",
@@ -11,8 +11,8 @@
     "storage",
     "songs.read"
   ],
-  "entryHash": "90f26226563da81b4da57abd470c3d20020747927d57588abba51647e555a83a",
-  "zipHash": "f2c2fbfb5ade39d99dc8ee4e9ea60da40df8440aa552ea1fcfadcb596fa9d8ed",
+  "entryHash": "60276d04e7938aa0da91e7a6b529ca2020df9471fd48f78b8abebafa8707ec8c",
+  "zipHash": "b5ccb7dc307b3d138b892b0f8492ea114f1d2e609c5428361d5114d80824401d",
   "updateUrl": "https://raw.githubusercontent.com/songloft-org/songloft-plugin-tag/main/plugin.json",
-  "download_url": "https://github.com/songloft-org/songloft-plugin-tag/releases/download/v2.4.0/tag.jsplugin.zip"
+  "download_url": "https://github.com/songloft-org/songloft-plugin-tag/releases/download/v2.4.1/tag.jsplugin.zip"
 }

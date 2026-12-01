@@ -52,11 +52,11 @@ export interface ScrapeResult {
  */
 export async function scrapeSong(songId: number, config?: ScraperConfig, opts?: { skipCache?: boolean; onDiagnostic?: (reason: string) => void }): Promise<ScrapeResult | null> {
   const cfg = config || await loadConfig();
-  const result = await doScrape(songId, cfg, opts);
+  const result = await doScrape(songId, cfg, { ...opts, skipLyrics: cfg.write_lyrics === false });
   if (!result) return null;
 
-  // 写回标签
-  const writeResult = await writeTags(songId, result);
+  // 写回标签（按配置决定是否写封面/歌词；关闭时传空值，宿主「空值保留原值」语义即跳过）
+  const writeResult = await writeTags(songId, result, { cover: cfg.write_cover !== false, lyrics: cfg.write_lyrics !== false });
   result.fileWriteStatus = writeResult;
   return result;
 }
@@ -65,7 +65,7 @@ export async function scrapeSong(songId: number, config?: ScraperConfig, opts?: 
 // 内部实现
 // ============================================================
 
-export async function doScrape(songId: number, cfg: ScraperConfig, opts?: { skipCache?: boolean; allowLowScore?: boolean; includeCandidates?: boolean; onDiagnostic?: (reason: string) => void }): Promise<ScrapeResult | null> {
+export async function doScrape(songId: number, cfg: ScraperConfig, opts?: { skipCache?: boolean; allowLowScore?: boolean; includeCandidates?: boolean; onDiagnostic?: (reason: string) => void; skipLyrics?: boolean }): Promise<ScrapeResult | null> {
   // 1. 获取歌曲信息
   const song = await songloft.songs.getById(songId);
   if (!song) {
@@ -134,7 +134,7 @@ export async function doScrape(songId: number, cfg: ScraperConfig, opts?: { skip
       songloft.log.info(`[scraper] 缓存命中: ${cached.artist} - ${cached.title} (${cached.score.toFixed(2)})`);
       // 旧缓存（无 enriched 标记）补跑一次 enrich 并回写，此后命中不再重复请求
       if (!cached.enriched) {
-        const enrich = await enrichFromChineseSources(cached.artist, cached.title, candidate, cfg, opts?.onDiagnostic);
+        const enrich = await enrichFromChineseSources(cached.artist, cached.title, candidate, cfg, opts?.onDiagnostic, { skipLyrics: opts?.skipLyrics });
         if (enrich.genre) cached.genre = enrich.genre;
         if (enrich.year) cached.year = enrich.year;
         if (enrich.track) cached.track = enrich.track;
@@ -175,7 +175,7 @@ export async function doScrape(songId: number, cfg: ScraperConfig, opts?: { skip
         best.title = toSimplified(best.title);
         best.album = toSimplified(best.album);
 
-        const enrich = await enrichFromChineseSources(best.artist, best.title, best, cfg, opts?.onDiagnostic);
+        const enrich = await enrichFromChineseSources(best.artist, best.title, best, cfg, opts?.onDiagnostic, { skipLyrics: opts?.skipLyrics });
         if (enrich.cover_url) {
           best.cover_url = enrich.cover_url;
           songloft.log.info(`[scraper] 封面来自 ${enrich.source}: ${enrich.cover_url.substring(0, 60)}...`);
@@ -413,29 +413,41 @@ export async function ensureBackup(songId: number): Promise<void> {
   }
 }
 
+export interface WriteOptions {
+  /** 是否写入封面（false 时不传 cover_url，宿主保留原有封面） */
+  cover?: boolean;
+  /** 是否写入歌词（false 时不传 lyrics，宿主保留原有歌词） */
+  lyrics?: boolean;
+}
+
+/** 构造宿主 PUT /songs/:id/tags 的请求体；关闭的字段传空串，宿主「空值保留原值」即跳过 */
+export function buildTagsBody(result: ScrapeResult, opts?: WriteOptions): Record<string, string | number | boolean> {
+  const yearNum = result.year ? parseInt(result.year, 10) : 0;
+  return {
+    title: result.title,
+    artist: result.artist,
+    album: result.album || '',
+    genre: result.genre || '',
+    year: isNaN(yearNum) ? 0 : yearNum,
+    track: result.track || '',
+    lyrics: opts?.lyrics === false ? '' : (result.lyrics || ''),
+    // 封面直接传 URL 给后端下载（避免 QuickJS .text() 损坏二进制）
+    cover_url: opts?.cover === false ? '' : (result.cover_url || ''),
+  };
+}
+
 /**
  * 调用宿主 API 将标签写入歌曲
  */
-export async function writeTags(songId: number, result: ScrapeResult): Promise<string> {
+export async function writeTags(songId: number, result: ScrapeResult, opts?: WriteOptions): Promise<string> {
   try {
     // 首次写入前快照原始标签，供撤销恢复
     await ensureBackup(songId);
     const token = await songloft.plugin.getToken();
     const hostUrl = await songloft.plugin.getHostUrl();
 
-    // 封面直接传 URL 给后端下载（避免 QuickJS .text() 损坏二进制）
-    const yearNum = result.year ? parseInt(result.year, 10) : 0;
-    const body: Record<string, string | number | boolean> = {
-      title: result.title,
-      artist: result.artist,
-      album: result.album || '',
-      genre: result.genre || '',
-      year: isNaN(yearNum) ? 0 : yearNum,
-      track: result.track || '',
-      lyrics: result.lyrics || '',
-      cover_url: result.cover_url || '',
-    };
-    songloft.log.info(`[scraper] 写入标签: ${result.artist} - ${result.title} | genre=${body.genre} year=${body.year} track=${body.track} source=${result.source}`);
+    const body = buildTagsBody(result, opts);
+    songloft.log.info(`[scraper] 写入标签: ${result.artist} - ${result.title} | genre=${body.genre} year=${body.year} track=${body.track} source=${result.source} cover=${opts?.cover === false ? 'skip' : 'write'} lyrics=${opts?.lyrics === false ? 'skip' : 'write'}`);
 
     const resp = await fetch(`${hostUrl}/api/v1/songs/${songId}/tags`, {
       method: 'PUT',

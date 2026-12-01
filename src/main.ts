@@ -12,6 +12,7 @@ import { cacheCount, cacheClear, cacheCleanup } from './cache';
 import { createSemaphore } from './semaphore';
 import { sourceLabel } from './scrape-diagnostics';
 import { runTelemetry } from './telemetry';
+import { normalizeOrganizeItems } from './organize';
 
 const router = createRouter();
 registerBrowseRoutes(router);
@@ -369,7 +370,32 @@ router.post('/cache/clear', async (_req) => {
 
 // ============================================================
 // 目录整理（转发宿主文档化端点，body 为裸数组 [{id, target_path}]）
+// 宿主约定：target_path 必须相对 music_path；preview 返回的 new_path 是绝对路径，
+// 回传给 execute 前必须转回相对，否则会被再拼一次 music_path。
 // ============================================================
+let hostMusicPathCache: string | null = null;
+async function hostMusicPath(hostUrl: string, token: string): Promise<string> {
+  if (hostMusicPathCache) return hostMusicPathCache;
+  try {
+    const resp = await fetch(`${hostUrl}/api/v1/songs/folders?path=`, {
+      headers: { 'Authorization': `Bearer ${token}` },
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      const value = String(data?.music_path || '');
+      if (value) hostMusicPathCache = value;
+    }
+  } catch { /* 旧宿主无 folders 时保持未知 */ }
+  return hostMusicPathCache || '';
+}
+
+async function normalizeOrganizeRequest(items: any[], hostUrl: string, token: string): Promise<{ items: { id: number; target_path: string }[]; invalid: number[] }> {
+  const raw = items.map((it: any) => ({ id: Number(it.id), target_path: String(it.target_path || '') }));
+  const musicPath = await hostMusicPath(hostUrl, token);
+  if (!musicPath) return { items: raw, invalid: [] };
+  return normalizeOrganizeItems(raw, musicPath);
+}
+
 router.post('/organize/preview', async (req) => {
   try {
     const body = parseBody(req);
@@ -380,13 +406,17 @@ router.post('/organize/preview', async (req) => {
 
     const token = await songloft.plugin.getToken();
     const hostUrl = await songloft.plugin.getHostUrl();
+    const normalized = await normalizeOrganizeRequest(items, hostUrl, token);
+    if (normalized.invalid.length) {
+      return jsonResponse({ error: `目标路径必须位于音乐库内：id=${normalized.invalid.join(',')}`, changes: [] }, 400);
+    }
     const resp = await fetch(`${hostUrl}/api/v1/songs/organize/preview`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${token}`,
       },
-      body: JSON.stringify(items.map((it: any) => ({ id: Number(it.id), target_path: String(it.target_path || '') }))),
+      body: JSON.stringify(normalized.items),
     });
 
     if (!resp.ok) {
@@ -435,10 +465,14 @@ router.post('/organize/execute', async (req) => {
 
     const token = await songloft.plugin.getToken();
     const hostUrl = await songloft.plugin.getHostUrl();
+    const normalized = await normalizeOrganizeRequest(items, hostUrl, token);
+    if (normalized.invalid.length) {
+      return jsonResponse({ error: `目标路径必须位于音乐库内：id=${normalized.invalid.join(',')}`, results: [] }, 400);
+    }
 
     // 执行前记录 old_path（宿主 execute 响应只带 file_path，撤销历史需要原路径）
     const oldPaths: Record<number, string> = {};
-    for (const it of items) {
+    for (const it of normalized.items) {
       const id = Number(it.id);
       try {
         const song = await songloft.songs.getById(id);
@@ -452,7 +486,7 @@ router.post('/organize/execute', async (req) => {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${token}`,
       },
-      body: JSON.stringify(items.map((it: any) => ({ id: Number(it.id), target_path: String(it.target_path || '') }))),
+      body: JSON.stringify(normalized.items),
     });
 
     if (!resp.ok) {

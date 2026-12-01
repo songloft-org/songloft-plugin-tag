@@ -7,7 +7,7 @@
 // ============================================================
 
 /** 版本号唯一来源：发版时与 package.json / plugin.json 一起更新 */
-export const PLUGIN_VERSION = '2.4.0';
+export const PLUGIN_VERSION = '2.4.1';
 
 const KEY_DEVICE = 'plugin_stats_device_id';
 const KEY_LAST_VERSION = 'plugin_stats_last_ver';
