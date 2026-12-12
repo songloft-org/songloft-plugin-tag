@@ -4,7 +4,7 @@ import { toSimplified } from './t2s';
 import { registerBrowseRoutes, clearBrowseCache } from './browser';
 import { registerManualScrapeRoutes } from './manual-scrape';
 import { scrapeSong, doScrape, writeTags, clearCover, ensureBackup, type ScrapeResult } from './scraper';
-import { loadConfig, saveConfig, DEFAULT_CONFIG, searchNetease, searchQQMusic, searchKuGou, searchMiGu, searchKuWo, extractCandidates, type ScraperConfig, type SearchResult } from './sources';
+import { loadConfig, saveConfig, DEFAULT_CONFIG, searchNetease, searchQQMusic, searchKuGou, searchMiGu, searchKuWo, extractCandidates, enrichFromChineseSources, type ScraperConfig, type SearchResult } from './sources';
 import { scoreMatch } from './scoring';
 import { rateLimitWait } from './ratelimit';
 import { circuitStatus, circuitReset } from './circuit';
@@ -13,6 +13,8 @@ import { createSemaphore } from './semaphore';
 import { sourceLabel } from './scrape-diagnostics';
 import { runTelemetry } from './telemetry';
 import { normalizeOrganizeItems } from './organize';
+
+const PLUGIN_VERSION = '2.4.19';
 
 const router = createRouter();
 registerBrowseRoutes(router);
@@ -161,6 +163,31 @@ router.get('/', (_req) => ({
 // ============================================================
 // 配置
 // ============================================================
+router.get('/version', async () => jsonResponse({ version: PLUGIN_VERSION }));
+
+// 手动下载歌词：搜索已启用音源，取最佳匹配的歌词（不经 write_lyrics 开关，由前端决定是否写入）
+router.get('/lyric/:id', async (_req, params) => {
+  const songId = parseInt(params?.id || '0', 10);
+  if (!songId) return jsonResponse({ error: '无效的歌曲 ID' }, 400);
+  try {
+    const song = await songloft.songs.getById(songId);
+    if (!song) return jsonResponse({ error: '歌曲不存在' }, 404);
+    const keyword = `${song.artist || ''} ${song.title || ''}`.trim();
+    if (!keyword) return jsonResponse({ error: '歌曲缺少歌手/标题信息' }, 400);
+    const cfg = await loadConfig();
+    const result = await enrichFromChineseSources(
+      song.artist || '',
+      song.title || '',
+      { artist: toSimplified(song.artist || ''), title: toSimplified(song.title || '') },
+      cfg,
+    );
+    if (!result.lyrics) return jsonResponse({ error: '各音源均无匹配歌词', source: result.source || '' }, 404);
+    return jsonResponse({ lyrics: result.lyrics, source: result.source || '' });
+  } catch (e: any) {
+    return jsonResponse({ error: e.message || String(e) }, 500);
+  }
+});
+
 router.get('/config', async (_req) => {
   const config = await loadConfig();
   return jsonResponse(config);

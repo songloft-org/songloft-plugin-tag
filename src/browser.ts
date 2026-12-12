@@ -129,10 +129,79 @@ async function reviewIndex(keyword = '') {
 
 export function registerBrowseRoutes(router: ReturnType<typeof createRouter>) {
   // Browser state and response size stay bounded; only the selected directory/page is loaded.
+  // ---- Facet token 模型：同维度多值 OR，跨维度 AND；缺失类（无歌词/无封面）为布尔 chip ----
+  interface FacetF { artists: string[]; albums: string[]; years: string[]; formats: string[]; status: string; noLyrics: boolean; noCover: boolean; noAlbum: boolean; noGenre: boolean; noArtist: boolean; }
+  function parseFacets(q: URLSearchParams): FacetF {
+    const list = (k: string) => (q.get(k) || '').split(',').map(s => s.trim()).filter(Boolean);
+    const flag = (k: string) => q.get(k) === '1';
+    return { artists: list('artist'), albums: list('album'), years: list('year'), formats: list('format'),
+      status: q.get('status') || '', noLyrics: flag('no_lyrics'), noCover: flag('no_cover'),
+      noAlbum: flag('no_album'), noGenre: flag('no_genre'), noArtist: flag('no_artist') };
+  }
+  function facetActive(f: FacetF): boolean {
+    return !!(f.artists.length || f.albums.length || f.years.length || f.formats.length || f.status || f.noLyrics || f.noCover || f.noAlbum || f.noGenre || f.noArtist);
+  }
+  async function statusSets(keyword: string) {
+    const groups = await reviewIndex(keyword);
+    return { green: new Set(groups.green.map(Number)), yellow: new Set(groups.yellow.map(Number)), red: new Set(groups.red.map(Number)) };
+  }
+  async function applyFacetFilters(rows: Row[], f: FacetF, keyword: string): Promise<Row[]> {
+    let out = rows;
+    const lc = (arr: string[]) => arr.map(s => s.toLowerCase());
+    if (f.artists.length) { const a = lc(f.artists); out = out.filter(s => a.includes(String(s.artist || '').toLowerCase())); }
+    if (f.albums.length) { const a = lc(f.albums); out = out.filter(s => a.includes(String(s.album || '').toLowerCase())); }
+    if (f.years.length) out = out.filter(s => f.years.includes(String(s.year || '')));
+    if (f.formats.length) { const a = lc(f.formats); out = out.filter(s => a.includes(String(s.format || '').toLowerCase())); }
+    if (f.noLyrics) out = out.filter(s => !s.lyric_url);
+    if (f.noCover) out = out.filter(s => !s.cover_url);
+    if (f.noAlbum) out = out.filter(s => !s.album);
+    if (f.noGenre) out = out.filter(s => !s.genre);
+    if (f.noArtist) out = out.filter(s => !s.artist);
+    if (f.status && f.status !== 'all') {
+      const sets = await statusSets(keyword);
+      const set = f.status === 'scraped' ? sets.green : f.status === 'failed' ? sets.red : sets.yellow;
+      out = out.filter(s => set.has(Number(s.id)));
+    }
+    return out;
+  }
+  // Facet 计数（post_filter 等价）：排除自身维度后的「如果再选 X 会有多少」
+  router.get('/browse/facets', async req => {
+    try {
+      const q = pageOptions(req.query || '').q;
+      const keyword = q.get('q') || '';
+      const exclude = q.get('exclude') || '';
+      const f0 = parseFacets(q);
+      const without: Partial<FacetF> = {};
+      if (exclude === 'artist') without.artists = [];
+      if (exclude === 'album') without.albums = [];
+      if (exclude === 'year') without.years = [];
+      if (exclude === 'format') without.formats = [];
+      if (exclude === 'status') without.status = '';
+      if (exclude === 'missing') { without.noLyrics = false; without.noCover = false; without.noAlbum = false; without.noGenre = false; without.noArtist = false; }
+      const f = { ...f0, ...without };
+      const all = await songPage('local', keyword, 0, 100000).then(p => ((p.songs || []) as Row[]).filter(s => (s.type || 'local') === 'local'));
+      const rows = await applyFacetFilters(all, f, keyword);
+      const uniq = (fn: (s: Row) => string) => { const m = new Map<string, number>(); rows.forEach(s => { const v = fn(s); if (v) m.set(v, (m.get(v) || 0) + 1); }); return Array.from(m.entries()).sort((a, b) => b[1] - a[1]).slice(0, 50).map(([v, c]) => ({ v, c })); };
+      const sets = await statusSets(keyword);
+      const inSet = (set: Set<number>) => rows.filter(s => set.has(Number(s.id))).length;
+      // 注意：exclude 只是把自身维度从过滤条件里排除，计数仍要统计自身维度（否则面板永远空）
+      return jsonResponse({
+        artist: uniq(s => String(s.artist || '')),
+        album: uniq(s => String(s.album || '')),
+        year: uniq(s => String(s.year || '')).sort((a, b) => b.v.localeCompare(a.v)),
+        format: uniq(s => String(s.format || '')),
+        status: { pending: inSet(sets.yellow), scraped: inSet(sets.green), failed: inSet(sets.red) },
+        missing: { no_lyrics: rows.filter(s => !s.lyric_url).length, no_cover: rows.filter(s => !s.cover_url).length, no_album: rows.filter(s => !s.album).length, no_genre: rows.filter(s => !s.genre).length, no_artist: rows.filter(s => !s.artist).length },
+      });
+    } catch (e: any) { return jsonResponse({ error: e.message || String(e) }, 500); }
+  });
   router.get('/browse', async req => {
     try {
       const { q, offset, limit } = pageOptions(req.query || '');
       const path = q.get('path') || '', keyword = q.get('q') || '', remote = q.get('view') === 'remote';
+      // Facet token 过滤：有条件时拉全量后内存过滤再分页（分页/总数才准确）
+      const facets = parseFacets(q);
+      const filtering = facetActive(facets);
       let rows: Row[] = [], total = 0, folders: Row[] = [], musicPath = '';
       if (remote) {
         const [r, radio] = await Promise.all([songPage('remote', keyword, 0, 1), songPage('radio', keyword, 0, 1)]);
@@ -145,11 +214,19 @@ export function registerBrowseRoutes(router: ReturnType<typeof createRouter>) {
           rows = rows.concat(page.songs || []);
         }
         total = remoteCount + radioCount;
+        if (filtering) {
+          const all = await applyFacetFilters(rows.slice(), facets, keyword);
+          total = all.length; rows = all.slice(offset, offset + limit);
+        }
       } else {
-        if (!path || keyword) {
+        if (!path || keyword || filtering) {
           const [directory, page] = await Promise.all([directoryPage(path), songPage('local', keyword, offset, limit)]);
           folders = directory.folders || []; musicPath = directory.music_path || '';
           rows = page.songs || []; total = Number(page.total || 0);
+          if (filtering) {
+            const all = await applyFacetFilters(await songPage('local', keyword, 0, 100000).then(p => p.songs || []), facets, keyword);
+            total = all.length; rows = all.slice(offset, offset + limit);
+          }
         } else {
           const directory = await directoryPage(path);
           folders = directory.folders || []; musicPath = directory.music_path || '';
@@ -157,7 +234,7 @@ export function registerBrowseRoutes(router: ReturnType<typeof createRouter>) {
           total = Number(directory.total_songs ?? direct.length); rows = direct.slice(offset, offset + limit);
         }
       }
-      return jsonResponse({ songs: await displaySongs(rows.slice(0, limit)), folders, music_path: musicPath, total, offset, limit, path });
+      return jsonResponse({ songs: await displaySongs(rows.slice(0, limit)), folders: filtering ? [] : folders, music_path: musicPath, total, offset, limit, path });
     } catch (e: any) { return jsonResponse({ error: e.message || String(e) }, 500); }
   });
   router.get('/browse/stats', async () => {

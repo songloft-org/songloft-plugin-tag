@@ -140,6 +140,12 @@ export interface ScraperConfig {
   write_cover: boolean;
   /** 刮削时是否写入歌词（关闭则不下载、不写回歌词） */
   write_lyrics: boolean;
+  /** 手动下载封面时跳过已有封面的歌曲 */
+  skip_existing_cover: boolean;
+  /** 手动下载歌词时跳过已有歌词的歌曲 */
+  skip_existing_lyrics: boolean;
+  /** 页面加载时日志面板默认展开 */
+  log_open_default: boolean;
 }
 
 export const DEFAULT_CONFIG: ScraperConfig = {
@@ -165,6 +171,9 @@ export const DEFAULT_CONFIG: ScraperConfig = {
   enable_stats: true,
   write_cover: true,
   write_lyrics: true,
+  skip_existing_cover: false,
+  skip_existing_lyrics: false,
+  log_open_default: false,
 };
 
 // ---- 搜索结果类型 ----
