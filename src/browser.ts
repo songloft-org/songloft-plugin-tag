@@ -164,6 +164,14 @@ export function registerBrowseRoutes(router: ReturnType<typeof createRouter>) {
     }
     return out;
   }
+  // 取某目录（含子目录）下的全部本地歌曲
+  async function songsUnderPath(path: string, keyword: string, limit: number): Promise<Row[]> {
+    const root = await musicRoot();
+    const prefix = path ? `${root}/${path}` : root;
+    const page = await hostJSON(`/api/v1/songs?type=local&path_prefix=${encodeURIComponent(prefix)}&keyword=${encodeURIComponent(keyword)}&limit=${limit}`);
+    return (page && page.songs) || [];
+  }
+
   // Facet 计数（post_filter 等价）：排除自身维度后的「如果再选 X 会有多少」
   router.get('/browse/facets', async req => {
     try {
@@ -224,7 +232,10 @@ export function registerBrowseRoutes(router: ReturnType<typeof createRouter>) {
           folders = directory.folders || []; musicPath = directory.music_path || '';
           rows = page.songs || []; total = Number(page.total || 0);
           if (filtering) {
-            const all = await applyFacetFilters(await songPage('local', keyword, 0, 100000).then(p => p.songs || []), facets, keyword);
+            const pool = path
+              ? await songsUnderPath(path, keyword, 10000)
+              : await songPage('local', keyword, 0, 100000).then(p => p.songs || []);
+            const all = await applyFacetFilters(pool, facets, keyword);
             total = all.length; rows = all.slice(offset, offset + limit);
           }
         } else {
@@ -232,9 +243,15 @@ export function registerBrowseRoutes(router: ReturnType<typeof createRouter>) {
           folders = directory.folders || []; musicPath = directory.music_path || '';
           const direct = directory.songs || [];
           total = Number(directory.total_songs ?? direct.length); rows = direct.slice(offset, offset + limit);
+          if (filtering) {
+            // 过滤 + 目录：在该目录（含子目录）范围内过滤，目录树保持稳定可导航
+            const pool = await songsUnderPath(path, keyword, 10000);
+            const all = await applyFacetFilters(pool, facets, keyword);
+            total = all.length; rows = all.slice(offset, offset + limit);
+          }
         }
       }
-      return jsonResponse({ songs: await displaySongs(rows.slice(0, limit)), folders: filtering ? [] : folders, music_path: musicPath, total, offset, limit, path });
+      return jsonResponse({ songs: await displaySongs(rows.slice(0, limit)), folders, music_path: musicPath, total, offset, limit, path });
     } catch (e: any) { return jsonResponse({ error: e.message || String(e) }, 500); }
   });
   router.get('/browse/stats', async () => {

@@ -14,7 +14,7 @@ import { sourceLabel } from './scrape-diagnostics';
 import { runTelemetry } from './telemetry';
 import { normalizeOrganizeItems } from './organize';
 
-const PLUGIN_VERSION = '2.4.19';
+const PLUGIN_VERSION = '2.4.27';
 
 const router = createRouter();
 registerBrowseRoutes(router);
